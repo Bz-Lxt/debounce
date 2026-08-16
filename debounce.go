@@ -35,6 +35,7 @@ type Hub struct {
 	clock   Clock
 	pending map[string]*entry
 	nextGen uint64
+	scratch []string
 }
 
 func New() *Hub {
@@ -107,10 +108,17 @@ func (h *Hub) Flush(name string) {
 func (h *Hub) Pending() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := make([]string, 0, len(h.pending))
-	for name := range h.pending {
-		out = append(out, name)
+	n := len(h.pending)
+	if cap(h.scratch) < n {
+		h.scratch = make([]string, n)
+	} else {
+		h.scratch = h.scratch[:n]
 	}
-	sort.Strings(out)
-	return out
+	i := 0
+	for name := range h.pending {
+		h.scratch[i] = name
+		i++
+	}
+	sort.Strings(h.scratch)
+	return h.scratch
 }
