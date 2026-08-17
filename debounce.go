@@ -1,6 +1,7 @@
 package debounce
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"sync"
@@ -113,4 +114,11 @@ func (h *Hub) Pending() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func (h *Hub) AfterContext(ctx context.Context, name string, delay time.Duration, fn func()) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.After(name, delay, fn)
 }
