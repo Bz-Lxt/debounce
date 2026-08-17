@@ -60,7 +60,7 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 		return ErrInvalidDelay
 	}
 	h.mu.Lock()
-	oldN := len(h.pending[name])
+	old := append([]*entry(nil), h.pending[name]...)
 	h.mu.Unlock()
 	runtime.Gosched()
 
@@ -72,14 +72,21 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 	e.timer = time.AfterFunc(delay, func() {
 		h.fire(name, gen)
 	})
-	cur := h.pending[name]
-	if oldN <= 1 && len(cur) == oldN {
-		for _, item := range cur {
+	if len(old) <= 1 {
+		drop := make(map[*entry]struct{}, len(old))
+		for _, item := range old {
 			item.timer.Stop()
+			drop[item] = struct{}{}
 		}
-		h.pending[name] = []*entry{e}
+		kept := make([]*entry, 0, len(h.pending[name]))
+		for _, item := range h.pending[name] {
+			if _, ok := drop[item]; !ok {
+				kept = append(kept, item)
+			}
+		}
+		h.pending[name] = append(kept, e)
 	} else {
-		h.pending[name] = append(cur, e)
+		h.pending[name] = append(h.pending[name], e)
 	}
 	return nil
 }
