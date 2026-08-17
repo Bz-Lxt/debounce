@@ -33,7 +33,7 @@ type entry struct {
 type Hub struct {
 	mu      sync.Mutex
 	clock   Clock
-	pending map[string]*entry
+	pending map[string][]*entry
 	nextGen uint64
 }
 
@@ -47,7 +47,7 @@ func NewWithClock(clock Clock) *Hub {
 	}
 	return &Hub{
 		clock:   clock,
-		pending: make(map[string]*entry),
+		pending: make(map[string][]*entry),
 	}
 }
 
@@ -60,7 +60,7 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if cur, ok := h.pending[name]; ok {
+	for _, cur := range h.pending[name] {
 		cur.timer.Stop()
 	}
 	h.nextGen++
@@ -69,19 +69,33 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 	e.timer = time.AfterFunc(delay, func() {
 		h.fire(name, gen)
 	})
-	h.pending[name] = e
+	h.pending[name] = []*entry{e}
 	return nil
 }
 
 func (h *Hub) fire(name string, gen uint64) {
 	h.mu.Lock()
-	e, ok := h.pending[name]
-	if !ok || e.gen != gen {
+	list := h.pending[name]
+	var fn func()
+	kept := list[:0]
+	found := false
+	for _, e := range list {
+		if !found && e.gen == gen {
+			found = true
+			fn = e.fn
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !found {
 		h.mu.Unlock()
 		return
 	}
-	delete(h.pending, name)
-	fn := e.fn
+	if len(kept) == 0 {
+		delete(h.pending, name)
+	} else {
+		h.pending[name] = kept
+	}
 	h.mu.Unlock()
 	if fn != nil {
 		fn()
@@ -90,14 +104,16 @@ func (h *Hub) fire(name string, gen uint64) {
 
 func (h *Hub) Flush(name string) {
 	h.mu.Lock()
-	e, ok := h.pending[name]
-	if !ok {
+	list := h.pending[name]
+	if len(list) == 0 {
 		h.mu.Unlock()
 		return
 	}
-	e.timer.Stop()
 	delete(h.pending, name)
-	fn := e.fn
+	for _, e := range list {
+		e.timer.Stop()
+	}
+	fn := list[len(list)-1].fn
 	h.mu.Unlock()
 	if fn != nil {
 		fn()
