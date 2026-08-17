@@ -60,7 +60,7 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 		return ErrInvalidDelay
 	}
 	h.mu.Lock()
-	_, exists := h.pending[name]
+	oldN := len(h.pending[name])
 	h.mu.Unlock()
 	runtime.Gosched()
 
@@ -72,13 +72,14 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 	e.timer = time.AfterFunc(delay, func() {
 		h.fire(name, gen)
 	})
-	if exists {
-		for _, cur := range h.pending[name] {
-			cur.timer.Stop()
+	cur := h.pending[name]
+	if oldN <= 1 && len(cur) == oldN {
+		for _, item := range cur {
+			item.timer.Stop()
 		}
 		h.pending[name] = []*entry{e}
 	} else {
-		h.pending[name] = append(h.pending[name], e)
+		h.pending[name] = append(cur, e)
 	}
 	return nil
 }
