@@ -2,7 +2,6 @@ package debounce
 
 import (
 	"errors"
-	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -34,7 +33,7 @@ type entry struct {
 type Hub struct {
 	mu      sync.Mutex
 	clock   Clock
-	pending map[string][]*entry
+	pending map[string]*entry
 	nextGen uint64
 }
 
@@ -48,7 +47,7 @@ func NewWithClock(clock Clock) *Hub {
 	}
 	return &Hub{
 		clock:   clock,
-		pending: make(map[string][]*entry),
+		pending: make(map[string]*entry),
 	}
 }
 
@@ -60,60 +59,38 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 		return ErrInvalidDelay
 	}
 	h.mu.Lock()
-	old := append([]*entry(nil), h.pending[name]...)
-	h.mu.Unlock()
-	runtime.Gosched()
-
-	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	// Each registration resets the wait for this name: stop any previously
+	// pending timer and replace it so that, no matter how many concurrent
+	// registrations race in, at most one entry survives. On expiry or Flush
+	// only that latest entry's fn runs.
+	if old := h.pending[name]; old != nil {
+		old.timer.Stop()
+	}
+
 	h.nextGen++
 	gen := h.nextGen
 	e := &entry{fn: fn, gen: gen}
 	e.timer = time.AfterFunc(delay, func() {
 		h.fire(name, gen)
 	})
-	if len(old) <= 1 {
-		drop := make(map[*entry]struct{}, len(old))
-		for _, item := range old {
-			item.timer.Stop()
-			drop[item] = struct{}{}
-		}
-		kept := make([]*entry, 0, len(h.pending[name]))
-		for _, item := range h.pending[name] {
-			if _, ok := drop[item]; !ok {
-				kept = append(kept, item)
-			}
-		}
-		h.pending[name] = append(kept, e)
-	} else {
-		h.pending[name] = append(h.pending[name], e)
-	}
+	h.pending[name] = e
 	return nil
 }
 
 func (h *Hub) fire(name string, gen uint64) {
 	h.mu.Lock()
-	list := h.pending[name]
-	var fn func()
-	kept := list[:0]
-	found := false
-	for _, e := range list {
-		if !found && e.gen == gen {
-			found = true
-			fn = e.fn
-			continue
-		}
-		kept = append(kept, e)
-	}
-	if !found {
+	e, ok := h.pending[name]
+	if !ok || e.gen != gen {
+		// Either the entry was already flushed, or a newer registration
+		// replaced it. A timer that was stopped but had already fired lands
+		// here: do not run a stale fn.
 		h.mu.Unlock()
 		return
 	}
-	if len(kept) == 0 {
-		delete(h.pending, name)
-	} else {
-		h.pending[name] = kept
-	}
+	delete(h.pending, name)
+	fn := e.fn
 	h.mu.Unlock()
 	if fn != nil {
 		fn()
@@ -122,21 +99,16 @@ func (h *Hub) fire(name string, gen uint64) {
 
 func (h *Hub) Flush(name string) {
 	h.mu.Lock()
-	list := h.pending[name]
-	if len(list) == 0 {
+	e, ok := h.pending[name]
+	if !ok {
 		h.mu.Unlock()
 		return
 	}
 	delete(h.pending, name)
-	var fns []func()
-	for _, e := range list {
-		e.timer.Stop()
-		if e.fn != nil {
-			fns = append(fns, e.fn)
-		}
-	}
+	e.timer.Stop()
+	fn := e.fn
 	h.mu.Unlock()
-	for _, fn := range fns {
+	if fn != nil {
 		fn()
 	}
 }
