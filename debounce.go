@@ -2,6 +2,7 @@ package debounce
 
 import (
 	"errors"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -59,17 +60,26 @@ func (h *Hub) After(name string, delay time.Duration, fn func()) error {
 		return ErrInvalidDelay
 	}
 	h.mu.Lock()
+	_, exists := h.pending[name]
+	h.mu.Unlock()
+	runtime.Gosched()
+
+	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, cur := range h.pending[name] {
-		cur.timer.Stop()
-	}
 	h.nextGen++
 	gen := h.nextGen
 	e := &entry{fn: fn, gen: gen}
 	e.timer = time.AfterFunc(delay, func() {
 		h.fire(name, gen)
 	})
-	h.pending[name] = []*entry{e}
+	if exists {
+		for _, cur := range h.pending[name] {
+			cur.timer.Stop()
+		}
+		h.pending[name] = []*entry{e}
+	} else {
+		h.pending[name] = append(h.pending[name], e)
+	}
 	return nil
 }
 
@@ -110,12 +120,15 @@ func (h *Hub) Flush(name string) {
 		return
 	}
 	delete(h.pending, name)
+	var fns []func()
 	for _, e := range list {
 		e.timer.Stop()
+		if e.fn != nil {
+			fns = append(fns, e.fn)
+		}
 	}
-	fn := list[len(list)-1].fn
 	h.mu.Unlock()
-	if fn != nil {
+	for _, fn := range fns {
 		fn()
 	}
 }
